@@ -76,7 +76,8 @@ library BatchBondAuth {
         bytes32 typeHash = keccak256(
             "BatchPartialBondAuth(address bondingExecutor,uint256[] transferIndexes,uint256 gasAdvance,uint256 minAwardWeight)"
         );
-        bytes32 request = keccak256(abi.encode(typeHash, bidder, keccak256(abi.encodePacked(requested)), advance, minAwardWeight));
+        bytes32 request =
+            keccak256(abi.encode(typeHash, bidder, keccak256(abi.encodePacked(requested)), advance, minAwardWeight));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerKey, keccak256(abi.encodePacked("\x19\x01", domain, request)));
         return abi.encodePacked(r, s, v);
     }

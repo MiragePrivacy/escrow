@@ -369,7 +369,8 @@ contract EscrowBatch is RequestWindow {
         _validateBidRequirements(transferIndexes);
         if (gasAdvance > remainingGasAdvance()) revert GasAdvanceTooLarge();
 
-        address signer = _authorizedBidSigner(_hashBidAuthorization(msg.sender, transferIndexes, gasAdvance), bidSignature);
+        address signer =
+            _authorizedBidSigner(_hashBidAuthorization(msg.sender, transferIndexes, gasAdvance), bidSignature);
         _validateBidIndexes(transferIndexes);
         _placeBid(signer, transferIndexes, gasAdvance);
     }
@@ -415,10 +416,17 @@ contract EscrowBatch is RequestWindow {
     ) external nonReentrant {
         _handleExpiredBids();
         _validateBidRequirements(transferIndexes);
-        bytes32 structHash = keccak256(abi.encode(
-            _PARTIAL_BOND_TYPEHASH, msg.sender, keccak256(abi.encodePacked(transferIndexes)), gasAdvance, minAwardWeight
-        ));
-        address signer = _authorizedBidSigner(keccak256(abi.encodePacked("\x19\x01", _domainSeparator, structHash)), bidSignature);
+        bytes32 structHash = keccak256(
+            abi.encode(
+                _PARTIAL_BOND_TYPEHASH,
+                msg.sender,
+                keccak256(abi.encodePacked(transferIndexes)),
+                gasAdvance,
+                minAwardWeight
+            )
+        );
+        address signer =
+            _authorizedBidSigner(keccak256(abi.encodePacked("\x19\x01", _domainSeparator, structHash)), bidSignature);
         (uint256[] memory awarded, uint256 weight, uint256 advanceLimit) = previewAvailableBid(transferIndexes);
         if (awarded.length == 0) revert EmptyBid();
         if (weight < minAwardWeight) revert AwardWeightTooSmall();

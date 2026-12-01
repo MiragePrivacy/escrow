@@ -818,7 +818,8 @@ contract EscrowBatchTest is Test {
         (wanted[0], wanted[3]) = (wanted[3], wanted[0]);
         uint256 advance = 12e18;
         // The authorization was produced before the competitor won row 1 and completed row 2.
-        bytes memory sig = BatchBondAuth.signPartial(vm, BLINDED_SIGNER_KEY_BASE + 1, address(target), bidder, wanted, advance, 20e18);
+        bytes memory sig =
+            BatchBondAuth.signPartial(vm, BLINDED_SIGNER_KEY_BASE + 1, address(target), bidder, wanted, advance, 20e18);
         uint256[] memory competing = new uint256[](2);
         competing[0] = 1;
         competing[1] = 2;
@@ -857,14 +858,14 @@ contract EscrowBatchTest is Test {
         assertEq(cap, GAS_ADVANCE_BUDGET * AMOUNT_A / PAYMENT_AMOUNT);
         uint256 key = BLINDED_SIGNER_KEY_BASE + 1;
         uint256 balance = token.balanceOf(bidder);
-        bytes memory sig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, both, cap+1, 0);
+        bytes memory sig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, both, cap + 1, 0);
         vm.expectRevert(EscrowBatch.GasAdvanceTooLarge.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(both, cap+1, 0, sig);
-        sig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, both, cap, weight+1);
+        escrow.bidAvailable(both, cap + 1, 0, sig);
+        sig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, both, cap, weight + 1);
         vm.expectRevert(EscrowBatch.AwardWeightTooSmall.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(both, cap, weight+1, sig);
+        escrow.bidAvailable(both, cap, weight + 1, sig);
         assertEq(token.balanceOf(bidder), balance);
         assertEq(escrow.totalGasAdvanced(), 0);
         assertFalse(escrow.blindedSignerUsed(vm.addr(key)));
@@ -883,24 +884,24 @@ contract EscrowBatchTest is Test {
         assertEq(available.length, 0);
         assertEq(weight, 0);
         assertEq(cap, 0);
-        bytes memory sig=BatchBondAuth.signPartial(vm,key,address(escrow),bidder,wanted,1,0);
+        bytes memory sig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, wanted, 1, 0);
         vm.expectRevert(EscrowBatch.EmptyBid.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(wanted,1,0,sig);
+        escrow.bidAvailable(wanted, 1, 0, sig);
         wanted[1] = 0;
-        sig=BatchBondAuth.signPartial(vm,key,address(escrow),bidder,wanted,0,0);
+        sig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, wanted, 0, 0);
         vm.expectRevert(EscrowBatch.DuplicateProofItem.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(wanted,0,0,sig);
+        escrow.bidAvailable(wanted, 0, 0, sig);
         wanted[1] = 2;
         vm.expectRevert(EscrowBatch.InvalidTransferIndex.selector);
         escrow.previewAvailableBid(wanted);
-        sig=BatchBondAuth.signPartial(vm,key,address(escrow),bidder,wanted,0,0);
+        sig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, wanted, 0, 0);
         vm.expectRevert(EscrowBatch.InvalidTransferIndex.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(wanted,0,0,sig);
-        assertEq(escrow.totalGasAdvanced(),0);
-        assertEq(escrow.bidTransferCount(bidder),0);
+        escrow.bidAvailable(wanted, 0, 0, sig);
+        assertEq(escrow.totalGasAdvanced(), 0);
+        assertEq(escrow.bidTransferCount(bidder), 0);
         assertFalse(escrow.blindedSignerUsed(vm.addr(key)));
     }
 
@@ -908,44 +909,45 @@ contract EscrowBatchTest is Test {
         uint256[] memory indexes = _sequentialIndexes(2);
         uint256 key = BLINDED_SIGNER_KEY_BASE;
         bytes memory strict = BatchBondAuth.sign(vm, key, address(escrow), bidder, indexes, 3);
-        bytes memory partialSig = BatchBondAuth.signPartial(vm,key,address(escrow),bidder,indexes,3,7);
+        bytes memory partialSig = BatchBondAuth.signPartial(vm, key, address(escrow), bidder, indexes, 3, 7);
         vm.expectRevert(EscrowBatch.InvalidBidSignature.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(indexes,3,7,strict);
+        escrow.bidAvailable(indexes, 3, 7, strict);
         vm.expectRevert(EscrowBatch.InvalidBidSignature.selector);
         vm.prank(bidder);
-        escrow.bid(indexes,3,partialSig);
+        escrow.bid(indexes, 3, partialSig);
         vm.expectRevert(EscrowBatch.InvalidBidSignature.selector);
         vm.prank(other);
-        escrow.bidAvailable(indexes,3,7,partialSig);
+        escrow.bidAvailable(indexes, 3, 7, partialSig);
         vm.expectRevert(EscrowBatch.InvalidBidSignature.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(indexes,4,7,partialSig);
+        escrow.bidAvailable(indexes, 4, 7, partialSig);
         vm.expectRevert(EscrowBatch.InvalidBidSignature.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(indexes,3,6,partialSig);
+        escrow.bidAvailable(indexes, 3, 6, partialSig);
         (indexes[0], indexes[1]) = (indexes[1], indexes[0]);
         vm.expectRevert(EscrowBatch.InvalidBidSignature.selector);
         vm.prank(bidder);
-        escrow.bidAvailable(indexes,3,7,partialSig);
+        escrow.bidAvailable(indexes, 3, 7, partialSig);
         assertFalse(escrow.blindedSignerUsed(vm.addr(key)));
     }
 
     function testPreviewAndPartialBidAgreeWhenPlaintextReservationExpires() public {
         uint256[] memory wanted = _sequentialIndexes(2);
         _placeBidAs(escrow, other, _singleIndex(1));
-        (,uint256 expiry,) = escrow.bids(other);
+        (, uint256 expiry,) = escrow.bids(other);
         vm.warp(expiry);
         (uint256[] memory atExpiry,,) = escrow.previewAvailableBid(wanted);
-        assertEq(atExpiry.length,1);
-        vm.warp(expiry+1);
+        assertEq(atExpiry.length, 1);
+        vm.warp(expiry + 1);
         (uint256[] memory available, uint256 weight,) = escrow.previewAvailableBid(wanted);
-        assertEq(available,wanted);
-        bytes memory sig = BatchBondAuth.signPartial(vm,BLINDED_SIGNER_KEY_BASE+1,address(escrow),bidder,wanted,0,weight);
+        assertEq(available, wanted);
+        bytes memory sig =
+            BatchBondAuth.signPartial(vm, BLINDED_SIGNER_KEY_BASE + 1, address(escrow), bidder, wanted, 0, weight);
         vm.prank(bidder);
-        escrow.bidAvailable(wanted,0,weight,sig);
-        assertEq(escrow.bidTransferCount(bidder),2);
-        assertEq(escrow.bidTransferCount(other),0);
+        escrow.bidAvailable(wanted, 0, weight, sig);
+        assertEq(escrow.bidTransferCount(bidder), 2);
+        assertEq(escrow.bidTransferCount(other), 0);
     }
 
     function _placeBid(uint256[] memory transferIndexes) internal {
