@@ -101,6 +101,10 @@ and a new deployment; they do not change existing contracts or circuit keys.
 
 Batch reservation and payout implementation reused by the ZK batch escrow. It also contains the earlier plaintext collection path. A bidder uses a constructor-approved, one-time blinded signer to reserve selected rows without collateral. Each proved row settles permanently and receives principal reimbursement plus a value-weighted reward share. For ZK batches, unfinished rows stay reserved through the collection window.
 
+New batch deployments also support partial awards for races between executors. The original `bid` requires every signed row to remain available. With `bidAvailable(transferIndexes, gasAdvance, minAwardWeight, signature)`, the bidder authorizes the full ordered candidate list and accepts all its currently available rows in that order. Completed or actively reserved rows are skipped. Invalid or duplicate candidates reject the request. An empty award, an award below the signed minimum, or an advance above its ceiling reverts without consuming the signer.
+
+`previewAvailableBid(transferIndexes)` returns the available indexes, their combined value weight and the current advance ceiling. The ceiling is `floor(remainingGasAdvance() × awardedWeight / currentValueWeight)`. A successful award advances exactly the signed amount from the reward balance. The EIP-712 type is `BatchPartialBondAuth(address bondingExecutor,uint256[] transferIndexes,uint256 gasAdvance,uint256 minAwardWeight)` in the same escrow domain as an exact bid. The preview can change before inclusion. Compute payments from the mined bid's `bidTransferCount` and `bidTransferIndex` and verify row ownership before sending recipient funds. Existing deployments continue to use their original bid interface.
+
 ### Proof libraries
 
 - `BlockHeaderParser.sol` reads block numbers and trie roots from Ethereum headers.
