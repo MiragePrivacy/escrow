@@ -850,6 +850,35 @@ contract EscrowBatchTest is Test {
         assertTrue(target.transferCompleted(0));
     }
 
+    function testTwoIndependentAwardsCanBothDrawFourFromTenBeforeEitherCollects() public {
+        EscrowBatchHarness target = _deployHarness(_equalBatch(2, 10e18), 20e18);
+        for (uint256 i = 0; i < 2; ++i) {
+            uint256[] memory row = _singleIndex(i);
+            address executor = i == 0 ? bidder : other;
+            (, uint256 weight, uint256 cap) = target.previewAvailableBid(row);
+            assertEq(cap, 5e18);
+            bytes memory sig = BatchBondAuth.signPartial(
+                vm, BLINDED_SIGNER_KEY_BASE + i, address(target), executor, row, 4e18, weight
+            );
+            uint256 balance = token.balanceOf(executor);
+            vm.prank(executor);
+            target.bidAvailable(row, 4e18, weight, sig);
+            assertEq(token.balanceOf(executor), balance + 4e18);
+            assertEq(target.transferBidder(i), executor);
+        }
+        assertEq(target.remainingGasAdvance(), 2e18);
+    }
+
+    function testPartialAdvanceCannotSpendFundsAlreadyDrawnByExactBidder() public {
+        EscrowBatchHarness target = _deployHarness(_equalBatch(2, 10e18), 20e18);
+        uint256[] memory first = _singleIndex(0);
+        bytes memory sig = BatchBondAuth.sign(vm, BLINDED_SIGNER_KEY_BASE, address(target), other, first, 9e18);
+        vm.prank(other);
+        target.bid(first, 9e18, sig);
+        (,, uint256 cap) = target.previewAvailableBid(_singleIndex(1));
+        assertEq(cap, 1e18);
+    }
+
     function testPartialBidEnforcesMinimumAndExactProportionalAdvanceBeforeConsumingSigner() public {
         uint256[] memory both = _sequentialIndexes(2);
         _placeBidAs(escrow, other, _singleIndex(1));

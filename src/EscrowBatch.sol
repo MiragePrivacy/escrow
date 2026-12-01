@@ -401,7 +401,10 @@ contract EscrowBatch is RequestWindow {
             mstore(awardedIndexes, count)
         }
         if (awardedWeight > 0 && currentValueWeight > 0) {
-            maxAwardAdvance = Math.mulDiv(remainingGasAdvance(), awardedWeight, currentValueWeight);
+            // An active bidder has already drawn its advance, but its rows still
+            // contribute to currentValueWeight until collection.
+            uint256 share = Math.mulDiv(maxGasAdvance, awardedWeight, currentValueWeight);
+            maxAwardAdvance = Math.min(share, remainingGasAdvance());
         }
     }
 
