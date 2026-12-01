@@ -20,6 +20,10 @@ contract EscrowBatchZKTest is Test {
     uint64 start;
 
     function _setup(string memory path, bool nativeAsset) internal {
+        _setup(path, nativeAsset, false);
+    }
+
+    function _setup(string memory path, bool nativeAsset, bool raceForRows) internal {
         string memory json = vm.readFile(path);
         vm.chainId(vm.parseJsonUint(json, ".statement.chainId"));
         address target = vm.parseJsonAddress(json, ".statement.escrow");
@@ -84,9 +88,21 @@ contract EscrowBatchZKTest is Test {
         for (uint256 i; i < rows.length; ++i) {
             indexes[i] = i;
         }
-        bytes memory signature = BatchBondAuth.sign(vm, SIGNER_KEY, target, collector, indexes);
-        vm.prank(collector);
-        escrow.bid(indexes, 0, signature);
+        if (raceForRows) {
+            address rival = makeAddr("rival");
+            bytes memory partialSig = BatchBondAuth.signPartial(vm, SIGNER_KEY, target, collector, indexes, 0, 1);
+            uint256[] memory rivalRows = new uint256[](1);
+            rivalRows[0] = 0;
+            bytes memory rivalSig = BatchBondAuth.sign(vm, SIGNER_KEY + 1, target, rival, rivalRows);
+            vm.prank(rival);
+            escrow.bid(rivalRows, 0, rivalSig);
+            vm.prank(collector);
+            escrow.bidAvailable(indexes, 0, 1, partialSig);
+        } else {
+            bytes memory signature = BatchBondAuth.sign(vm, SIGNER_KEY, target, collector, indexes);
+            vm.prank(collector);
+            escrow.bid(indexes, 0, signature);
+        }
         (,, uint256 actualStart) = escrow.bids(collector);
         assertEq(actualStart, rowProof.witnessBlockNumber - 1);
         assertEq(escrow.paymentStartBlock(), start);
@@ -99,6 +115,25 @@ contract EscrowBatchZKTest is Test {
         proofs[0] = rowProof;
         vm.prank(collector);
         escrow.collectRows(proofs);
+    }
+
+    function testPartialAwardUsesRealProofForOwnedRowAndLeavesRivalsRowReserved() public {
+        _setup("test/fixtures/batch_row_proof.json", false, true);
+        address rival = escrow.transferBidder(0);
+        assertTrue(rival != address(0) && rival != collector);
+        assertEq(escrow.bidTransferCount(collector), 1);
+        assertEq(escrow.bidTransferIndex(collector, 0), 1);
+
+        rowProof.rowIndex = 0;
+        vm.expectRevert(EscrowBatch.TransferStateConflict.selector);
+        _collect();
+        rowProof.rowIndex = 1;
+        _collect();
+        assertTrue(escrow.transferCompleted(1));
+        assertEq(escrow.bidTransferCount(collector), 0);
+        assertEq(escrow.transferBidder(0), rival);
+        assertFalse(escrow.transferCompleted(0));
+        assertEq(BatchMockERC20(asset).balanceOf(collector), amount + amount / 2);
     }
 
     function testRealNonzeroRowProofSettlesPartially() public {
