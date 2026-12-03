@@ -274,7 +274,7 @@ contract EscrowBatchZKTest is Test {
         vm.warp(escrow.paymentDeadline());
         vm.expectRevert(EscrowBatch.BidNotExpired.selector);
         escrow.expireBid(collector);
-        vm.expectRevert(RequestWindow.RedemptionWindowActive.selector);
+        vm.expectRevert(EscrowBatch.BidActive.selector);
         escrow.cancelAndWithdraw();
         uint256[] memory indexes = new uint256[](1);
         indexes[0] = 0;

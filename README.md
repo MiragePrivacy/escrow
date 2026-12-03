@@ -83,11 +83,11 @@ The existing circuit does not authenticate payment timestamps, so 15 minutes is
 not an exact timestamp guarantee for transaction inclusion. Its witness may
 follow the payment cutoff, subject to the compiled ancestry distance and the
 128-block witness lookback. A fast chain can reach the conservative collection
-block bound before 30 minutes. Refunds still wait until the funding timestamp
-plus 30 minutes; they cannot shorten a pending collector's redemption window.
+block bound before 30 minutes.
 
-At `collectionDeadline`, collection closes and the deployer may refund remaining
-funds. Already settled rows and failed-payout claims stay final. Cancellation,
+The deployer may refund at any time while no collector holds a reservation. A
+reservation blocks refunds until `collectionDeadline`, when collection closes.
+Already settled rows and failed-payout claims stay final. Cancellation,
 resume, retries, later reservations, and attempted re-funding cannot restart or
 extend a ZK request. Reusing a completed or refunded ZK escrow requires a new
 deployment. The plaintext `EscrowNative` and `EscrowBatch` retain their legacy
