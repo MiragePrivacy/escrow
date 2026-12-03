@@ -451,7 +451,7 @@ contract EscrowERC20Test is Test {
     function testCancelAndWithdrawWhileBonded() public {
         _bondExecutor();
         vm.prank(deployer);
-        vm.expectRevert(RequestWindow.RedemptionWindowActive.selector);
+        vm.expectRevert(EscrowBase.BondActive.selector);
         escrow.cancelAndWithdraw();
     }
 
@@ -532,11 +532,11 @@ contract EscrowERC20Test is Test {
         escrow.bond(0, _sig(address(escrow), executor));
     }
 
-    function testRefundWaitsForCollectionDeadlineWithoutAnyBond() public {
-        vm.warp(escrow.collectionDeadline() - 1);
+    function testRefundIsImmediateWithoutAnyBond() public {
         vm.prank(deployer);
-        vm.expectRevert(RequestWindow.RedemptionWindowActive.selector);
         escrow.cancelAndWithdraw();
+        assertFalse(escrow.funded());
+        assertEq(token.balanceOf(address(escrow)), 0);
     }
 
     function testRefundCannotRestartFundedRequest() public {

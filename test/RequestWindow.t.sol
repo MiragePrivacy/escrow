@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "forge-std/Test.sol";
 import {EscrowNativeZK} from "../src/EscrowNativeZK.sol";
 import {RequestWindow} from "../src/RequestWindow.sol";
+import {EscrowBase} from "../src/EscrowBase.sol";
 import {BondAuth} from "./helpers/BondAuth.sol";
 
 contract RequestWindowTest is Test {
@@ -101,7 +102,7 @@ contract RequestWindowTest is Test {
         vm.roll(176);
         assertTrue(escrow.is_bonded());
         assertEq(escrow.bondedExecutor(), collector);
-        vm.expectRevert(RequestWindow.RedemptionWindowActive.selector);
+        vm.expectRevert(EscrowBase.BondActive.selector);
         escrow.cancelAndWithdraw();
         bytes memory signature = BondAuth.sign(vm, SIGNER_KEY, address(escrow), makeAddr("another"));
         vm.prank(makeAddr("another"));
@@ -110,11 +111,11 @@ contract RequestWindowTest is Test {
         assertEq(escrow.bondedExecutor(), collector);
     }
 
-    function testFastBlocksCannotMakeRefundsEarly() public {
-        vm.roll(251);
-        vm.warp(2_799);
-        vm.expectRevert(RequestWindow.RedemptionWindowActive.selector);
+    function testUnbondedRefundIsImmediate() public {
+        uint256 before = address(this).balance;
         escrow.cancelAndWithdraw();
+        assertEq(address(this).balance, before + 2 ether);
+        assertFalse(escrow.funded());
     }
 
     function testRefundAtThirtyMinutesDoesNotRestartTheRequest() public {
