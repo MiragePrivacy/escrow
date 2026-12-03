@@ -306,7 +306,6 @@ contract EscrowBatch is RequestWindow {
     function cancelAndWithdraw() external nonReentrant {
         if (msg.sender != deployerAddress) revert OnlyDeployer();
         if (!funded) revert NotFunded();
-        _requireRefundWindow();
 
         cancellationRequest = true;
         _handleExpiredBids();

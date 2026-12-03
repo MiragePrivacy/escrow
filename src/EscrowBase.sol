@@ -262,7 +262,6 @@ abstract contract EscrowBase is RequestWindow {
     function _validateWithdraw() internal view {
         if (!funded) revert NotFunded();
         if (msg.sender != deployerAddress) revert OnlyDeployer();
-        _requireRefundWindow();
     }
 
     // An advance has already left the escrow, so cancellation returns only the

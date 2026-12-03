@@ -10,7 +10,6 @@ abstract contract RequestWindow {
     error RequestAlreadyStarted();
     error PaymentWindowClosed();
     error CollectionWindowClosed();
-    error RedemptionWindowActive();
 
     uint256 public constant PAYMENT_WINDOW = 15 minutes;
     uint256 public constant COLLECTION_WINDOW = 30 minutes;
@@ -87,11 +86,5 @@ abstract contract RequestWindow {
         if (
             _hasRequestWindow() && (block.timestamp >= collectionDeadline() || block.number > collectionBlockDeadline())
         ) revert CollectionWindowClosed();
-    }
-
-    /// Refunds wait for the wall-clock redemption cutoff even when a fast
-    /// chain has already passed the conservative collection block bound.
-    function _requireRefundWindow() internal view {
-        if (_hasRequestWindow() && block.timestamp < collectionDeadline()) revert RedemptionWindowActive();
     }
 }
