@@ -4,7 +4,6 @@ pragma solidity ^0.8.30;
 import {Test, Vm} from "forge-std/Test.sol";
 import {EscrowERC20} from "../src/EscrowERC20.sol";
 import {EscrowBase} from "../src/EscrowBase.sol";
-import {RequestWindow} from "../src/RequestWindow.sol";
 import {BondAuth} from "./helpers/BondAuth.sol";
 
 contract MockERC20 {
@@ -180,7 +179,7 @@ contract EscrowERC20Test is Test {
         _bondExecutor();
 
         assertEq(escrow.bondedExecutor(), executor);
-        assertEq(escrow.executionDeadline(), block.number + escrow.BOND_DURATION_BLOCKS());
+        assertEq(escrow.executionDeadline(), block.number + escrow.PAYMENT_WINDOW_BLOCKS());
         assertEq(escrow.bondStartBlock(), block.number);
         assertTrue(escrow.is_bonded());
         assertEq(address(escrow).balance, 0);
@@ -243,13 +242,12 @@ contract EscrowERC20Test is Test {
 
         vm.roll(block.number + escrow.BOND_DURATION_BLOCKS() + 1);
         vm.prank(other);
-        vm.expectRevert(RequestWindow.PaymentWindowClosed.selector);
+        vm.expectRevert(EscrowBase.GasAdvanceAlreadyClaimed.selector);
         escrow.bond(1, BondAuth.sign(vm, enclave.privateKey, address(escrow), other, 1));
 
         vm.prank(other);
-        vm.expectRevert(RequestWindow.PaymentWindowClosed.selector);
         escrow.bond(0, _sig(address(escrow), other));
-        assertEq(escrow.bondedExecutor(), executor);
+        assertEq(escrow.bondedExecutor(), other);
         assertEq(escrow.currentRewardAmount(), REWARD_AMOUNT - gasAdvance);
     }
 
@@ -288,18 +286,17 @@ contract EscrowERC20Test is Test {
         escrow.bond(0, _sig(address(escrow), executor));
     }
 
-    // Passing the payment cutoff cannot replace a collector's on-time claim.
-    function testPaymentDeadlineDoesNotFreeOriginalCollector() public {
+    // An expired reservation frees the lock for a fresh enclave-authorized EOA.
+    function testBondAfterDeadlinePassed() public {
         _bondExecutor();
 
         vm.roll(block.number + escrow.BOND_DURATION_BLOCKS() + 1);
 
         uint256 otherBefore = other.balance;
         vm.prank(other);
-        vm.expectRevert(RequestWindow.PaymentWindowClosed.selector);
         escrow.bond(0, _sig(address(escrow), other));
 
-        assertEq(escrow.bondedExecutor(), executor);
+        assertEq(escrow.bondedExecutor(), other);
         assertEq(escrow.currentRewardAmount(), REWARD_AMOUNT);
         assertEq(other.balance, otherBefore);
     }
@@ -358,7 +355,7 @@ contract EscrowERC20Test is Test {
     }
 
     function testCollectRejectsProofBeforeBond() public {
-        vm.roll(10);
+        vm.roll(100);
         _bondExecutor();
 
         vm.prank(executor);
@@ -382,9 +379,9 @@ contract EscrowERC20Test is Test {
 
     function testCollectAfterDeadline() public {
         _bondExecutor();
-        vm.roll(escrow.collectionBlockDeadline() + 1);
+        vm.roll(block.number + escrow.BOND_DURATION_BLOCKS() + 1);
         vm.prank(executor);
-        vm.expectRevert(RequestWindow.CollectionWindowClosed.selector);
+        vm.expectRevert(EscrowBase.OnlyBondedExecutor.selector);
         escrow.collect(_dummyProof(), _dummySignals(), uint64(block.number - 1));
     }
 
@@ -393,8 +390,6 @@ contract EscrowERC20Test is Test {
         _bondExecutor();
         assertTrue(escrow.is_bonded());
         vm.roll(block.number + escrow.BOND_DURATION_BLOCKS() + 1);
-        assertTrue(escrow.is_bonded());
-        vm.warp(escrow.collectionDeadline());
         assertFalse(escrow.is_bonded());
     }
 
@@ -420,7 +415,6 @@ contract EscrowERC20Test is Test {
 
     // Withdraw returns the token reward and principal without an ETH gas pot.
     function testCancelAndWithdraw() public {
-        vm.warp(escrow.collectionDeadline());
         uint256 tokenBefore = token.balanceOf(deployer);
         uint256 ethBefore = deployer.balance;
 
@@ -451,7 +445,7 @@ contract EscrowERC20Test is Test {
     function testCancelAndWithdrawWhileBonded() public {
         _bondExecutor();
         vm.prank(deployer);
-        vm.expectRevert(RequestWindow.RedemptionWindowActive.selector);
+        vm.expectRevert(EscrowBase.BondActive.selector);
         escrow.cancelAndWithdraw();
     }
 
@@ -459,7 +453,6 @@ contract EscrowERC20Test is Test {
     function testCancelAndWithdrawAfterBondExpired() public {
         _bondExecutor();
         vm.roll(block.number + escrow.BOND_DURATION_BLOCKS() + 1);
-        vm.warp(escrow.collectionDeadline());
 
         uint256 tokenBefore = token.balanceOf(deployer);
         uint256 ethBefore = deployer.balance;
@@ -474,7 +467,6 @@ contract EscrowERC20Test is Test {
     }
 
     function testCancelAndWithdrawPreventsRaceCondition() public {
-        vm.warp(escrow.collectionDeadline());
         vm.prank(deployer);
         escrow.cancelAndWithdraw();
 
@@ -488,7 +480,6 @@ contract EscrowERC20Test is Test {
         vm.prank(executor);
         escrow.bond(gasAdvance, BondAuth.sign(vm, enclave.privateKey, address(escrow), executor, gasAdvance));
         vm.roll(block.number + escrow.BOND_DURATION_BLOCKS() + 1);
-        vm.warp(escrow.collectionDeadline());
 
         uint256 deployerBefore = token.balanceOf(deployer);
         vm.prank(deployer);
@@ -501,7 +492,6 @@ contract EscrowERC20Test is Test {
     function testCancelAndWithdrawAlreadyCancelled() public {
         vm.prank(deployer);
         escrow.requestCancellation();
-        vm.warp(escrow.collectionDeadline());
 
         uint256 tokenBefore = token.balanceOf(deployer);
 
@@ -513,39 +503,45 @@ contract EscrowERC20Test is Test {
         assertEq(token.balanceOf(deployer), tokenBefore + REWARD_AMOUNT + PAYMENT_AMOUNT);
     }
 
-    function testLateFirstBondKeepsFundingDeadlines() public {
-        uint256 paymentBlock = escrow.paymentBlockDeadline();
-        uint256 paymentTime = escrow.paymentDeadline();
-        uint256 collectionTime = escrow.collectionDeadline();
-        vm.roll(block.number + 20);
-        vm.warp(paymentTime - 1);
+    function testLeaseBlocksBondsAndCancelUntilItExpires() public {
         _bondExecutor();
-        assertEq(escrow.executionDeadline(), paymentBlock);
-        assertEq(escrow.paymentDeadline(), paymentTime);
-        assertEq(escrow.collectionDeadline(), collectionTime);
-    }
+        uint256 leaseEnd = escrow.bondStartBlock() + escrow.BOND_DURATION_BLOCKS();
 
-    function testPaymentTimestampStopsNewCommitments() public {
-        vm.warp(escrow.paymentDeadline());
-        vm.prank(executor);
-        vm.expectRevert(RequestWindow.PaymentWindowClosed.selector);
-        escrow.bond(0, _sig(address(escrow), executor));
-    }
-
-    function testRefundWaitsForCollectionDeadlineWithoutAnyBond() public {
-        vm.warp(escrow.collectionDeadline() - 1);
+        vm.roll(leaseEnd);
+        assertTrue(escrow.is_bonded());
+        vm.prank(other);
+        vm.expectRevert(EscrowBase.ExecutorAlreadyBonded.selector);
+        escrow.bond(0, _sig(address(escrow), other));
         vm.prank(deployer);
-        vm.expectRevert(RequestWindow.RedemptionWindowActive.selector);
+        vm.expectRevert(EscrowBase.BondActive.selector);
         escrow.cancelAndWithdraw();
+
+        vm.roll(leaseEnd + 1);
+        assertFalse(escrow.is_bonded());
+        vm.prank(deployer);
+        escrow.cancelAndWithdraw();
+        assertFalse(escrow.funded());
     }
 
-    function testRefundCannotRestartFundedRequest() public {
-        vm.warp(escrow.collectionDeadline());
-        vm.startPrank(deployer);
+    function testExpiredLeaseReopensBondingAndRaisesTheFloor() public {
+        _bondExecutor();
+        uint256 firstPaymentCutoff = escrow.executionDeadline();
+        assertEq(escrow.paymentFloorBlock(0), escrow.paymentStartBlock());
+
+        vm.roll(escrow.bondStartBlock() + escrow.BOND_DURATION_BLOCKS() + 1);
+        vm.prank(other);
+        escrow.bond(0, _sig(address(escrow), other));
+
+        assertEq(escrow.bondedExecutor(), other);
+        assertEq(escrow.bondAttempt(), 2);
+        assertEq(escrow.executionDeadline(), block.number + escrow.PAYMENT_WINDOW_BLOCKS());
+        assertEq(escrow.paymentFloorBlock(0), firstPaymentCutoff);
+    }
+
+    function testRefundIsImmediateWithoutAnyBond() public {
+        vm.prank(deployer);
         escrow.cancelAndWithdraw();
-        token.approve(address(escrow), REWARD_AMOUNT + PAYMENT_AMOUNT);
-        vm.expectRevert(RequestWindow.RequestAlreadyStarted.selector);
-        escrow.fund(REWARD_AMOUNT);
-        vm.stopPrank();
+        assertFalse(escrow.funded());
+        assertEq(token.balanceOf(address(escrow)), 0);
     }
 }

@@ -20,12 +20,8 @@ import {Verifier} from "./Verifier.sol";
 ///
 /// Spec 15.1 requires the verifier be embedded rather than called, so escrows
 /// share no deployed contract; hence the inheritance.
-contract EscrowERC20 is ZkPaymentWindow, EscrowBase, Verifier {
+contract EscrowERC20 is EscrowBase, Verifier, ZkPaymentWindow {
     using SafeERC20 for IERC20;
-
-    function _usesRequestWindow() internal pure override returns (bool) {
-        return true;
-    }
 
     // Custom errors
     error ZeroAddress();
@@ -120,7 +116,6 @@ contract EscrowERC20 is ZkPaymentWindow, EscrowBase, Verifier {
         if (funded) revert AlreadyFunded();
         if (_currentRewardAmount == 0) revert ZeroRewardAmount();
         _validateGasAdvanceBudget(_currentRewardAmount);
-        _initializeRequestWindow();
 
         currentRewardAmount = _currentRewardAmount;
         originalRewardAmount = _currentRewardAmount;
@@ -188,7 +183,6 @@ contract EscrowERC20 is ZkPaymentWindow, EscrowBase, Verifier {
     /// — are now circuit assertions.
     function _validateWitnessBlock(uint64 witnessBlockNumber) internal view returns (bytes32) {
         if (!funded) revert NotFunded();
-        _requireCollectionWindow();
         if (msg.sender != bondedExecutor || !is_bonded()) revert OnlyBondedExecutor();
         if (witnessBlockNumber >= block.number) revert WitnessBlockInFuture();
         if (block.number - witnessBlockNumber > MAX_WITNESS_LOOKBACK) revert WitnessBlockTooOld();
@@ -215,7 +209,7 @@ contract EscrowERC20 is ZkPaymentWindow, EscrowBase, Verifier {
                 rowIndex: ROW_INDEX,
                 intentCommitment: intentCommitment,
                 bondAttempt: bondAttempt,
-                bondStartBlock: paymentStartBlock,
+                bondStartBlock: paymentFloorBlock(ROW_INDEX),
                 bondDeadline: uint64(executionDeadline),
                 bondedCollector: bondedExecutor,
                 rowPayoutAsset: payoutAsset,
@@ -224,6 +218,10 @@ contract EscrowERC20 is ZkPaymentWindow, EscrowBase, Verifier {
                 witnessBlockHash: witnessBlockHash
             })
         );
+    }
+
+    function _onLeaseClosed(uint256 paymentDeadline) internal override {
+        _raisePaymentFloor(ROW_INDEX, paymentDeadline);
     }
 
     function _payout() internal {
