@@ -27,7 +27,7 @@ import {NativeVerifier} from "./NativeVerifier.sol";
 /// proving time that identifies the asset kind splits the anonymity set. The
 /// two relations have different constraint counts, so that does not hold yet.
 /// This is a release gate for mainnet, tracked in the circuits repository.
-contract EscrowNativeZK is ZkPaymentWindow, EscrowBase, NativeVerifier {
+contract EscrowNativeZK is EscrowBase, NativeVerifier, ZkPaymentWindow {
     // Custom errors
     error ZeroCommitment();
     error IncorrectETHAmount();

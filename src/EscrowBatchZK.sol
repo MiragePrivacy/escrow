@@ -9,7 +9,7 @@ import {BatchNativeVerifier} from "./BatchNativeVerifier.sol";
 
 /// @notice Progressive batch settlement with one Groth16 proof per row.
 /// @dev Clients must reject overlapping identical settlement intents.
-contract EscrowBatchZK is ZkPaymentWindow, EscrowBatch {
+contract EscrowBatchZK is EscrowBatch, ZkPaymentWindow {
     struct Row {
         address asset;
         uint256 amount;

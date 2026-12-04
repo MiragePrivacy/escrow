@@ -20,7 +20,7 @@ import {Verifier} from "./Verifier.sol";
 ///
 /// Spec 15.1 requires the verifier be embedded rather than called, so escrows
 /// share no deployed contract; hence the inheritance.
-contract EscrowERC20 is ZkPaymentWindow, EscrowBase, Verifier {
+contract EscrowERC20 is EscrowBase, Verifier, ZkPaymentWindow {
     using SafeERC20 for IERC20;
 
     // Custom errors
