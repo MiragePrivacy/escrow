@@ -38,8 +38,8 @@ recipient. The inherited plaintext `collect` always reverts.
 
 Each statement binds its row index, commitment, principal payout, collector,
 lease attempt, payment block bounds, and witness block. Rewards remain in the
-existing separate asset-weighted accounting. Funding starts the fixed request
-windows described below. Clients and Nomad reject identical settlement rows; the circuit still
+existing separate asset-weighted accounting. Each bid holds its rows under the
+reservation lease described below. Clients and Nomad reject identical settlement rows; the circuit still
 relies on the existing policy against overlapping identical live intents.
 
 The verifier libraries are generated from the pinned single-row verifier
@@ -48,58 +48,38 @@ writes `batch_zk_deployment.hex` and `batch_zk_runtime.hex`. The existing circui
 and setup keys are unchanged. Real native, nonzero-row ERC-20, and mixed-proof
 collection tests live in `test/EscrowBatchZK.t.sol`.
 
-### Fixed request windows for ZK escrows
+### Reservation leases
 
-`EscrowERC20`, `EscrowNativeZK`, and `EscrowBatchZK` start one clock when funded.
-An unfunded deployment has no running window. The public getters are:
+Funding does not start a clock. Each bond or bid starts its own lease:
 
-| Getter | Fixed value after funding |
-| --- | --- |
-| `requestStartedAt()` | Funding block timestamp |
-| `paymentDeadline()` | Funding timestamp + 15 minutes |
-| `collectionDeadline()` | Funding timestamp + 30 minutes |
-| `paymentBlockDeadline()` | Funding block + 75 |
-| `collectionBlockDeadline()` | Funding block + 150 |
+| Escrow | Payment must land | Lease (collect, block bonds and cancel) |
+| --- | --- | --- |
+| Single (`EscrowBase`) | `PAYMENT_WINDOW_BLOCKS` = 75 blocks after the bond (`executionDeadline`) | `BOND_DURATION_BLOCKS` = 150 blocks after the bond |
+| `EscrowBatchZK` bid | `BOND_BLOCKS` = 75 blocks after the bid (`bondBlockDeadlines`) | `LEASE_DURATION` = 30 minutes after the bid |
+| `EscrowBatch` bid | n/a | `BID_DURATION` = 5 minutes after the bid |
 
-New bonds and bids require a timestamp strictly before `paymentDeadline` and
-a block no later than `paymentBlockDeadline`. Nomad also stops new recipient
-payments at those cutoffs. Existing on-time payments may be proved and collected
-immediately, including after the payment window, while the timestamp is before
-`collectionDeadline` and the block is no later than `collectionBlockDeadline`.
-The original collector and row reservations remain protected during redemption;
-payment expiry never opens those claims to a replacement bidder. Separate
-collections of one bid keep its original deadlines and spend no new gas advance.
+While a lease is live, new bonds (or bids on its rows) and `cancelAndWithdraw`
+revert. When it expires without a collection, its unfinished rows are released:
+anyone may bond again, or the deployer may cancel. There is no limit on how many
+leases an escrow goes through.
 
-On new ZK deployments, `paymentStartBlock()` returns the deployment block. The delivery must
-land strictly after that block and at or before `paymentBlockDeadline()`. The proof format
-calls its lower bound `bondStartBlock`. New escrows supply the deployment height for that
-field. Earlier deployed versions supply the reservation height. The single escrow's
-`bondStartBlock()` getter and the batch bid's `startBlock` still report when the reservation
-landed. Collection requires the current owner and a witness block strictly after that reservation.
-This lets the node prove its original payment if a reorg moves it ahead of the reservation.
-
-The circuit's `bondDeadline` remains the authenticated payment **block** cutoff.
-The existing circuit does not authenticate payment timestamps, so 15 minutes is
-not an exact timestamp guarantee for transaction inclusion. Its witness may
-follow the payment cutoff, subject to the compiled ancestry distance and the
-128-block witness lookback. A fast chain can reach the conservative collection
-block bound before 30 minutes.
-
-The deployer may refund at any time while no collector holds a reservation. A
-reservation blocks refunds until `collectionDeadline`, when collection closes.
-Already settled rows and failed-payout claims stay final. Cancellation,
-resume, retries, later reservations, and attempted re-funding cannot restart or
-extend a ZK request. Reusing a completed or refunded ZK escrow requires a new
-deployment. The plaintext `EscrowNative` and `EscrowBatch` retain their legacy
-reservation and refund policy.
-
-These source changes build on escrow revision
-`347bfd8ea3d05ffa3e2ea5e66fcb6fd2be5c307d`. They require updated bytecode artifacts
-and a new deployment; they do not change existing contracts or circuit keys.
+The ZK circuits authenticate the payment cutoff as `bondDeadline` and an exclusive
+lower bound as `bondStartBlock`. `paymentStartBlock()` returns the deployment
+block, and `paymentFloorBlock(row)` the lower bound a proof for that row must use:
+the deployment block, raised to the payment cutoff of every lease that ended on
+the row. A payment made under an expired lease therefore can never be claimed by
+a later one, while a payment that a reorg moves ahead of its own reservation
+remains provable. Single escrows use row 0. The reservation block is still
+reported by `bondStartBlock()` and the batch bid's `startBlock`, and the witness
+block must follow it.
 
 ### `EscrowBatch.sol`
 
-Batch reservation and payout implementation reused by the ZK batch escrow. It also contains the earlier plaintext collection path. A bidder uses a constructor-approved, one-time blinded signer to reserve selected rows without collateral. Each proved row settles permanently and receives principal reimbursement plus a value-weighted reward share. For ZK batches, unfinished rows stay reserved through the collection window.
+Batch reservation and payout implementation reused by the ZK batch escrow. It also contains the earlier plaintext collection path. A bidder uses a constructor-approved, one-time blinded signer to reserve selected rows without collateral. Each proved row settles permanently and receives principal reimbursement plus a value-weighted reward share. For ZK batches, unfinished rows stay reserved until the bid's lease expires.
+
+New batch deployments also support partial awards for races between executors. The original `bid` requires every signed row to remain available. With `bidAvailable(transferIndexes, gasAdvance, minAwardWeight, signature)`, the bidder authorizes the full ordered candidate list and accepts all its currently available rows in that order. Completed or actively reserved rows are skipped. Invalid or duplicate candidates reject the request. An empty award, an award below the signed minimum, or an advance above its ceiling reverts without consuming the signer.
+
+`previewAvailableBid(transferIndexes)` returns the available indexes, their combined value weight and the current advance ceiling. The ceiling is `min(remainingGasAdvance(), floor(maxGasAdvance × awardedWeight / currentValueWeight))`. A successful award advances exactly the signed amount from the reward balance. The EIP-712 type is `BatchPartialBondAuth(address bondingExecutor,uint256[] transferIndexes,uint256 gasAdvance,uint256 minAwardWeight)` in the same escrow domain as an exact bid. The preview can change before inclusion. Compute payments from the mined bid's `bidTransferCount` and `bidTransferIndex` and verify row ownership before sending recipient funds. Existing deployments continue to use their original bid interface.
 
 ### Proof libraries
 
@@ -155,9 +135,8 @@ Because Azoth is deterministic, the verification path is reproducible:
 1. Start from the open-source escrow source in this repository.
 2. Compile it with the documented build settings.
 3. Regenerate or inspect the canonical bytecode artifact.
-4. For fixed-window ZK escrow bytecode generated by the API, apply the API’s seed-derived window storage namespace to the deployment and runtime artifacts.
-5. Run the pinned Azoth revision with the original seed and transform settings.
-6. Compare the resulting deployment bytecode with the prefix of the contract creation transaction’s input. The constructor arguments follow that prefix.
+4. Run the pinned Azoth revision with the original seed and transform settings.
+5. Compare the resulting deployment bytecode with the prefix of the contract creation transaction’s input. The constructor arguments follow that prefix.
 
 If the bytecode matches, a user, Nomad executor, auditor, or third party can verify that the deployed contract is a valid Mirage escrow variant. This makes verification trustless: both the escrow contracts and Azoth are open source, and neither side needs to rely on a private registry or opaque build service to know what code they are interacting with.
 
@@ -183,8 +162,6 @@ set to Prague in `foundry.toml`; a different Foundry or Solidity build can still
 change generated bytecode. Preserve the source revision and build settings used
 for historical deployments when verifying their bytecode.
 
-The window reserves five static slots beginning at
-`0x014ac5509487808893ddf697b19b08bdb0`, beyond the legacy
-layout. Short slot literals avoid constructor-only data after the embedded
-runtime, a layout the pinned Azoth revision rejects. Artifact generation
-checks this boundary and the EIP-170 size limit with normal compiler optimizations.
+The pinned Azoth revision rejects constructor-only data after the embedded runtime.
+Artifact generation checks this boundary and the EIP-170 size limit with normal
+compiler optimizations.

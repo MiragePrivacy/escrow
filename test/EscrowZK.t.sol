@@ -5,7 +5,6 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {EscrowERC20} from "../src/EscrowERC20.sol";
 import {EscrowBase} from "../src/EscrowBase.sol";
-import {RequestWindow} from "../src/RequestWindow.sol";
 
 /// @title End-to-end collection against a real Groth16 proof
 /// @notice The test that would catch a broken swap. Everything else in the
@@ -112,7 +111,7 @@ contract EscrowZKTest is Test {
 
     /// Gas for the ZK path, against 724,991 for the plaintext path.
     function test_CollectsAtFifteenMinuteDeadline() public {
-        assertEq(escrow.BOND_DURATION_BLOCKS(), 75);
+        assertEq(escrow.BOND_DURATION_BLOCKS(), 150);
         assertEq(bondDeadline - bondStartBlock, 75);
         vm.roll(bondDeadline);
         vm.setBlockhash(witnessBlockNumber, witnessBlockHash);
@@ -121,26 +120,19 @@ contract EscrowZKTest is Test {
         assertFalse(escrow.funded());
     }
 
-    function test_OnTimePaymentCollectsAfterPaymentDeadline() public {
+    function test_CollectsAfterPaymentCutoffWithinLease() public {
         vm.roll(bondDeadline + 1);
         vm.setBlockhash(witnessBlockNumber, witnessBlockHash);
-        vm.warp(escrow.paymentDeadline() + 1);
         vm.prank(collector);
         escrow.collect(proof, signals, witnessBlockNumber);
         assertFalse(escrow.funded());
     }
 
-    function test_RejectsCollectionAfterCollectionBlockDeadline() public {
-        vm.roll(escrow.collectionBlockDeadline() + 1);
+    function test_RejectsCollectionAfterThirtyMinuteLease() public {
+        vm.roll(escrow.bondStartBlock() + escrow.BOND_DURATION_BLOCKS() + 1);
+        vm.setBlockhash(witnessBlockNumber, witnessBlockHash);
         vm.prank(collector);
-        vm.expectRevert(RequestWindow.CollectionWindowClosed.selector);
-        escrow.collect(proof, signals, witnessBlockNumber);
-    }
-
-    function test_RejectsCollectionAtFixedRefundTimestamp() public {
-        vm.warp(escrow.collectionDeadline());
-        vm.prank(collector);
-        vm.expectRevert(RequestWindow.CollectionWindowClosed.selector);
+        vm.expectRevert(EscrowBase.OnlyBondedExecutor.selector);
         escrow.collect(proof, signals, witnessBlockNumber);
     }
 
@@ -237,12 +229,6 @@ contract EscrowZKTest is Test {
     function _forceBondState() internal {
         vm.roll(witnessBlockNumber + 1);
         vm.setBlockhash(witnessBlockNumber, witnessBlockHash);
-        bytes32 window = bytes32(uint256(0x014ac5509487808893ddf697b19b08bdb0));
-        vm.store(address(escrow), window, bytes32(block.timestamp));
-        vm.store(address(escrow), bytes32(uint256(window) + 1), bytes32(block.timestamp + 15 minutes));
-        vm.store(address(escrow), bytes32(uint256(window) + 2), bytes32(block.timestamp + 30 minutes));
-        vm.store(address(escrow), bytes32(uint256(window) + 3), bytes32(uint256(bondDeadline)));
-        vm.store(address(escrow), bytes32(uint256(window) + 4), bytes32(uint256(bondDeadline) + 75));
 
         // EscrowBase storage layout, verified in test_StorageLayoutIsAsAssumed.
         //

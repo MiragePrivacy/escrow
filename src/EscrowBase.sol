@@ -5,9 +5,8 @@ import "./BlockHeaderParser.sol";
 import "./MPTVerifier.sol";
 import "./ReceiptValidator.sol";
 import "./utils/ECDSA.sol";
-import {RequestWindow} from "./RequestWindow.sol";
 
-abstract contract EscrowBase is RequestWindow {
+abstract contract EscrowBase {
     // Custom errors
     error OnlyDeployer();
     error NotFunded();
@@ -62,8 +61,7 @@ abstract contract EscrowBase is RequestWindow {
 
     // The following variables are dynamically adjusted when a bond or cancellation request is submitted.
     address public bondedExecutor;
-    /// @notice Last authenticated payment block for a fixed-window ZK request.
-    /// Legacy plaintext escrows retain their original collection-lease meaning.
+    /// @notice Last block in which the bonded executor's payment may land.
     ///
     /// A block number rather than a timestamp. Spec 12.7 requires it: the
     /// circuit reads the settlement block number from an authenticated header
@@ -76,8 +74,7 @@ abstract contract EscrowBase is RequestWindow {
     /// A replay tag, spec 10.2. It enters the statement hash, so a proof
     /// generated under one lease cannot be presented under a later one. Unlike
     /// the rest of the bond state it survives expiry, which is what makes an
-    /// expired lease's proofs permanently unusable. Fixed-window ZK requests
-    /// never replace a collector while its redemption claim remains live.
+    /// expired lease's proofs permanently unusable.
     uint32 public bondAttempt;
     /// @notice Whether this funding cycle has already advanced reward funds.
     bool public gasAdvanceClaimed;
@@ -131,26 +128,23 @@ abstract contract EscrowBase is RequestWindow {
         cancellationRequest = false;
     }
 
-    /// @notice Blocks a bond stays live. ~15 minutes at 12s blocks, allowing
-    /// SGX proof generation to finish before collection expires.
-    uint256 public constant BOND_DURATION_BLOCKS = 75;
+    /// @notice Blocks after bonding in which the payment must land, ~15 minutes
+    /// at 12s blocks. The circuit authenticates this as `bondDeadline`.
+    uint256 public constant PAYMENT_WINDOW_BLOCKS = 75;
+
+    /// @notice Blocks a bond stays live, ~30 minutes at 12s blocks. The bonded
+    /// executor may collect until then; afterwards anyone may bond or cancel.
+    uint256 public constant BOND_DURATION_BLOCKS = 150;
 
     // checks if contract is currently bonded by verifying deadline
     function is_bonded() public view returns (bool) {
-        if (_hasRequestWindow()) {
-            // A known on-time payment remains this collector's claim through
-            // redemption. Passing its payment deadline never frees the lease.
-            return bondedExecutor != address(0) && block.timestamp < collectionDeadline();
-        }
-        return executionDeadline > 0 && block.number <= executionDeadline;
+        return executionDeadline > 0 && block.number <= bondStartBlock + BOND_DURATION_BLOCKS;
     }
 
     // Internal helper to validate block header for proof verification
     function _validateBlockHeader(bytes calldata blockHeader, uint256 targetBlockNumber) internal view {
         if (!funded) revert NotFunded();
-        _requireCollectionWindow();
         if (msg.sender != bondedExecutor || !is_bonded()) revert OnlyBondedExecutor();
-        if (_hasRequestWindow() && targetBlockNumber > executionDeadline) revert PaymentWindowClosed();
         if (targetBlockNumber > block.number) revert TargetBlockInFuture();
         if (block.number - targetBlockNumber > MAX_BLOCK_LOOKBACK) revert TargetBlockTooOld();
         if (targetBlockNumber <= bondStartBlock) revert ProofBeforeBond();
@@ -169,19 +163,18 @@ abstract contract EscrowBase is RequestWindow {
     function _tryResetBondData() internal {
         if (is_bonded()) revert BondActive();
 
+        _onLeaseClosed(executionDeadline);
         bondedExecutor = address(0);
         executionDeadline = 0;
         bondStartBlock = 0;
     }
 
-    // Legacy expiry frees a bond. Fixed-window requests preserve the original
-    // collector until redemption ends; a later bond cannot restart the clock.
+    /// Called with a lease's payment cutoff when it ends, collected or not.
+    function _onLeaseClosed(uint256 paymentDeadline) internal virtual {}
+
+    // Internal helper to clear an expired bond so a fresh enclave can bond.
     function _clearExpiredBond() internal {
-        if (_hasRequestWindow()) {
-            if (executionDeadline > 0 && block.timestamp >= collectionDeadline()) _tryResetBondData();
-            return;
-        }
-        if (executionDeadline > 0 && block.number > executionDeadline) {
+        if (executionDeadline > 0 && !is_bonded()) {
             _tryResetBondData();
         }
     }
@@ -191,7 +184,6 @@ abstract contract EscrowBase is RequestWindow {
     // is no node deposit; Nomad provisions executor gas outside the escrow.
     function _validateBond(uint256 gasAdvance, bytes calldata bondSig) internal view {
         if (!funded) revert NotFunded();
-        _requirePaymentWindow();
         if (cancellationRequest) revert CancellationRequested();
         if (is_bonded()) revert ExecutorAlreadyBonded();
         if (gasAdvance > 0 && gasAdvanceClaimed) revert GasAdvanceAlreadyClaimed();
@@ -206,7 +198,7 @@ abstract contract EscrowBase is RequestWindow {
     // bond state, so each lease gets a distinct statement hash.
     function _setBondData() internal {
         bondedExecutor = msg.sender;
-        executionDeadline = _hasRequestWindow() ? paymentBlockDeadline() : block.number + BOND_DURATION_BLOCKS;
+        executionDeadline = block.number + PAYMENT_WINDOW_BLOCKS;
         bondStartBlock = block.number;
         bondAttempt += 1;
     }
@@ -221,7 +213,7 @@ abstract contract EscrowBase is RequestWindow {
         if (maxGasAdvance > rewardAmount) revert GasAdvanceBudgetExceedsReward();
     }
 
-    // Locks the escrow to the calling EOA and optionally releases
+    // Locks the escrow to the calling EOA for about thirty minutes and optionally releases
     // a capped part of the existing reward. Titan fronts the bundle; the EOA swaps
     // this advance when necessary, repays the builder, and retains collect() gas.
     // No separate ETH bond pot is funded by the sender.
@@ -245,6 +237,7 @@ abstract contract EscrowBase is RequestWindow {
 
     // Internal helper to clear payout state
     function _clearPayoutState() internal {
+        _onLeaseClosed(executionDeadline);
         bondedExecutor = address(0);
         executionDeadline = 0;
         bondStartBlock = 0;

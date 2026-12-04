@@ -136,7 +136,7 @@ contract EscrowNativeTest is Test {
         _bondExecutor();
 
         assertEq(escrow.bondedExecutor(), executor);
-        assertEq(escrow.executionDeadline(), block.number + escrow.BOND_DURATION_BLOCKS());
+        assertEq(escrow.executionDeadline(), block.number + escrow.PAYMENT_WINDOW_BLOCKS());
         assertEq(escrow.bondStartBlock(), block.number);
         assertTrue(escrow.is_bonded());
         assertEq(address(escrow).balance, TOTAL);

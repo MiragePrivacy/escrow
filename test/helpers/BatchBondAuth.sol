@@ -62,4 +62,23 @@ library BatchBondAuth {
         );
         return abi.encodePacked(r, s, v);
     }
+
+    function signPartial(
+        Vm vm,
+        uint256 signerKey,
+        address escrow,
+        address bidder,
+        uint256[] memory requested,
+        uint256 advance,
+        uint256 minAwardWeight
+    ) internal view returns (bytes memory) {
+        bytes32 domain = keccak256(abi.encode(_DOMAIN_TYPEHASH, _NAME_HASH, _VERSION_HASH, block.chainid, escrow));
+        bytes32 typeHash = keccak256(
+            "BatchPartialBondAuth(address bondingExecutor,uint256[] transferIndexes,uint256 gasAdvance,uint256 minAwardWeight)"
+        );
+        bytes32 request =
+            keccak256(abi.encode(typeHash, bidder, keccak256(abi.encodePacked(requested)), advance, minAwardWeight));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerKey, keccak256(abi.encodePacked("\x19\x01", domain, request)));
+        return abi.encodePacked(r, s, v);
+    }
 }

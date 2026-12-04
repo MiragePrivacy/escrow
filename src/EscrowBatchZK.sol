@@ -9,11 +9,7 @@ import {BatchNativeVerifier} from "./BatchNativeVerifier.sol";
 
 /// @notice Progressive batch settlement with one Groth16 proof per row.
 /// @dev Clients must reject overlapping identical settlement intents.
-contract EscrowBatchZK is ZkPaymentWindow, EscrowBatch {
-    function _usesRequestWindow() internal pure override returns (bool) {
-        return true;
-    }
-
+contract EscrowBatchZK is EscrowBatch, ZkPaymentWindow {
     struct Row {
         address asset;
         uint256 amount;
@@ -31,7 +27,6 @@ contract EscrowBatchZK is ZkPaymentWindow, EscrowBatch {
     error ZeroCommitment();
     error StatementMismatch();
     error PlaintextProofDisabled();
-    error BondBlockDeadlineExpired();
 
     bytes32 public immutable instanceDomain;
     bytes32 public immutable requestHash;
@@ -39,6 +34,9 @@ contract EscrowBatchZK is ZkPaymentWindow, EscrowBatch {
     mapping(address => uint32) public bondAttempts;
     mapping(address => uint64) public bondBlockDeadlines;
     uint256 public constant MAX_WITNESS_LOOKBACK = 128;
+    /// @notice How long a bid holds its rows and may collect.
+    uint256 public constant LEASE_DURATION = 30 minutes;
+    /// @notice Blocks after a bid in which its payments must land.
     uint64 public constant BOND_BLOCKS = 75;
 
     constructor(
@@ -66,12 +64,16 @@ contract EscrowBatchZK is ZkPaymentWindow, EscrowBatch {
     }
 
     function _bidExpiry() internal view override returns (uint256) {
-        return collectionDeadline();
+        return block.timestamp + LEASE_DURATION;
     }
 
     function _onBid(address bidder) internal override {
         bondAttempts[bidder] += 1;
-        bondBlockDeadlines[bidder] = uint64(paymentBlockDeadline());
+        bondBlockDeadlines[bidder] = uint64(block.number) + BOND_BLOCKS;
+    }
+
+    function _onRowReleased(uint256 row, address bidder) internal override {
+        _raisePaymentFloor(row, bondBlockDeadlines[bidder]);
     }
 
     function collect(BatchProof[] calldata) external pure override {
@@ -81,7 +83,6 @@ contract EscrowBatchZK is ZkPaymentWindow, EscrowBatch {
     function collectRows(RowProof[] calldata proofs) external nonReentrant {
         _handleExpiredBids();
         if (!funded) revert NotFunded();
-        _requireCollectionWindow();
         Bid storage activeBid = bids[msg.sender];
         if (activeBid.expiresAt == 0 || block.timestamp > activeBid.expiresAt) revert OnlyActiveBidder();
         if (proofs.length == 0 || proofs.length > expectedTransfers.length) revert MalformedProof();
@@ -135,7 +136,7 @@ contract EscrowBatchZK is ZkPaymentWindow, EscrowBatch {
             rowIndex: rowIndex,
             intentCommitment: intentCommitments[rowIndex],
             bondAttempt: bondAttempts[bidder],
-            bondStartBlock: paymentStartBlock,
+            bondStartBlock: paymentFloorBlock(rowIndex),
             bondDeadline: bondBlockDeadlines[bidder],
             bondedCollector: bidder,
             rowPayoutAsset: row.asset,

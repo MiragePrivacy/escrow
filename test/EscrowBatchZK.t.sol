@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {Test} from "forge-std/Test.sol";
 import {EscrowBatch} from "../src/EscrowBatch.sol";
 import {EscrowBatchZK} from "../src/EscrowBatchZK.sol";
-import {RequestWindow} from "../src/RequestWindow.sol";
 import {BatchBondAuth} from "./helpers/BatchBondAuth.sol";
 import {BatchMockERC20} from "./EscrowBatch.t.sol";
 
@@ -20,6 +19,10 @@ contract EscrowBatchZKTest is Test {
     uint64 start;
 
     function _setup(string memory path, bool nativeAsset) internal {
+        _setup(path, nativeAsset, false);
+    }
+
+    function _setup(string memory path, bool nativeAsset, bool raceForRows) internal {
         string memory json = vm.readFile(path);
         vm.chainId(vm.parseJsonUint(json, ".statement.chainId"));
         address target = vm.parseJsonAddress(json, ".statement.escrow");
@@ -27,8 +30,7 @@ contract EscrowBatchZKTest is Test {
         asset = vm.parseJsonAddress(json, ".statement.rowPayoutAsset");
         amount = vm.parseJsonUint(json, ".statement.rowPayoutAmount");
         start = uint64(vm.parseJsonUint(json, ".statement.bondStartBlock"));
-        // The fixed payment cutoff is funding-relative, so this fixture funds
-        // at its original lease start rather than extending it through bid().
+        // The proof's payment lower bound is the deployment block.
         vm.roll(start);
         rowProof.rowIndex = uint32(vm.parseJsonUint(json, ".statement.rowIndex"));
         rowProof.witnessBlockNumber = uint64(vm.parseJsonUint(json, ".statement.witnessBlockNumber"));
@@ -79,16 +81,29 @@ contract EscrowBatchZKTest is Test {
         }
         // The proof's payment is at least eight blocks before its witness. Use
         // a later bid to exercise separate payment and reservation boundaries.
-        vm.roll(rowProof.witnessBlockNumber - 1);
+        // Bid at the proof's lower bound so its payment cutoff matches the fixture.
+        vm.roll(start);
         uint256[] memory indexes = new uint256[](rows.length);
         for (uint256 i; i < rows.length; ++i) {
             indexes[i] = i;
         }
-        bytes memory signature = BatchBondAuth.sign(vm, SIGNER_KEY, target, collector, indexes);
-        vm.prank(collector);
-        escrow.bid(indexes, 0, signature);
+        if (raceForRows) {
+            address rival = makeAddr("rival");
+            bytes memory partialSig = BatchBondAuth.signPartial(vm, SIGNER_KEY, target, collector, indexes, 0, 1);
+            uint256[] memory rivalRows = new uint256[](1);
+            rivalRows[0] = 0;
+            bytes memory rivalSig = BatchBondAuth.sign(vm, SIGNER_KEY + 1, target, rival, rivalRows);
+            vm.prank(rival);
+            escrow.bid(rivalRows, 0, rivalSig);
+            vm.prank(collector);
+            escrow.bidAvailable(indexes, 0, 1, partialSig);
+        } else {
+            bytes memory signature = BatchBondAuth.sign(vm, SIGNER_KEY, target, collector, indexes);
+            vm.prank(collector);
+            escrow.bid(indexes, 0, signature);
+        }
         (,, uint256 actualStart) = escrow.bids(collector);
-        assertEq(actualStart, rowProof.witnessBlockNumber - 1);
+        assertEq(actualStart, start);
         assertEq(escrow.paymentStartBlock(), start);
         vm.roll(rowProof.witnessBlockNumber + 1);
         vm.setBlockhash(rowProof.witnessBlockNumber, vm.parseJsonBytes32(json, ".statement.witnessBlockHash"));
@@ -99,6 +114,25 @@ contract EscrowBatchZKTest is Test {
         proofs[0] = rowProof;
         vm.prank(collector);
         escrow.collectRows(proofs);
+    }
+
+    function testPartialAwardUsesRealProofForOwnedRowAndLeavesRivalsRowReserved() public {
+        _setup("test/fixtures/batch_row_proof.json", false, true);
+        address rival = escrow.transferBidder(0);
+        assertTrue(rival != address(0) && rival != collector);
+        assertEq(escrow.bidTransferCount(collector), 1);
+        assertEq(escrow.bidTransferIndex(collector, 0), 1);
+
+        rowProof.rowIndex = 0;
+        vm.expectRevert(EscrowBatch.TransferStateConflict.selector);
+        _collect();
+        rowProof.rowIndex = 1;
+        _collect();
+        assertTrue(escrow.transferCompleted(1));
+        assertEq(escrow.bidTransferCount(collector), 0);
+        assertEq(escrow.transferBidder(0), rival);
+        assertFalse(escrow.transferCompleted(0));
+        assertEq(BatchMockERC20(asset).balanceOf(collector), amount + amount / 2);
     }
 
     function testRealNonzeroRowProofSettlesPartially() public {
@@ -193,82 +227,39 @@ contract EscrowBatchZKTest is Test {
         assertEq(escrow.claimable(collector, asset), amount + amount / 2);
     }
 
-    function testOnTimePaymentCanCollectDuringRedemption() public {
+    function testExpiredLeaseCannotCollect() public {
         _setup("test/fixtures/batch_row_proof.json", false);
-        vm.roll(start + 76);
+        vm.warp(block.timestamp + escrow.LEASE_DURATION() + 1);
+        vm.expectRevert(EscrowBatch.OnlyActiveBidder.selector);
         _collect();
-        assertTrue(escrow.transferCompleted(1));
     }
 
-    function testOneBidCanCollectRowsSeparatelyAcrossThePaymentCutoff() public {
-        _setup("test/fixtures/batch_row_proof.json", false);
-        uint256 deadline = escrow.collectionDeadline();
-        uint256 paymentBlock = escrow.paymentBlockDeadline();
-        _collect();
-        (uint256 remainingRows, uint256 expiry, uint256 originalStart) = escrow.bids(collector);
-        assertEq(remainingRows, 1);
-        assertEq(expiry, deadline);
-        assertEq(originalStart, rowProof.witnessBlockNumber - 1);
-
-        string memory json = vm.readFile("test/fixtures/native_proof.json");
-        rowProof.rowIndex = 0;
-        rowProof.witnessBlockNumber = uint64(vm.parseJsonUint(json, ".statement.witnessBlockNumber"));
-        uint256[] memory points = vm.parseJsonUintArray(json, ".proof");
-        uint256[] memory signals = vm.parseJsonUintArray(json, ".publicSignals");
-        for (uint256 i; i < 8; ++i) {
-            rowProof.proof[i] = points[i];
-        }
-        rowProof.signals = [signals[0], signals[1]];
-        vm.roll(start + 76);
-        vm.warp(escrow.paymentDeadline() + 1);
-        vm.setBlockhash(rowProof.witnessBlockNumber, vm.parseJsonBytes32(json, ".statement.witnessBlockHash"));
-        _collect();
-        assertFalse(escrow.funded());
-        assertTrue(escrow.transferCompleted(0));
-        assertTrue(escrow.transferCompleted(1));
-        assertEq(escrow.paymentBlockDeadline(), paymentBlock);
-        assertEq(escrow.collectionDeadline(), deadline);
-        (, expiry,) = escrow.bids(collector);
-        assertEq(expiry, 0);
-    }
-
-    function testPartialCollectionCannotFreeOrExtendRemainingRows() public {
+    function testExpiredBidReopensRowsAndRaisesTheirFloor() public {
         _setup("test/fixtures/batch_row_proof.json", false);
         _collect();
-        uint256 deadline = escrow.collectionDeadline();
-        vm.warp(escrow.paymentDeadline());
-        vm.expectRevert(EscrowBatch.BidNotExpired.selector);
-        escrow.expireBid(collector);
-        vm.expectRevert(EscrowBatch.BidActive.selector);
-        escrow.cancelAndWithdraw();
+        uint256 paymentCutoff = escrow.bondBlockDeadlines(collector);
+        vm.warp(block.timestamp + escrow.LEASE_DURATION() + 1);
+
         uint256[] memory indexes = new uint256[](1);
-        indexes[0] = 0;
         address another = address(0x1234);
         bytes memory signature = BatchBondAuth.sign(vm, SIGNER_KEY + 1, address(escrow), another, indexes);
         vm.prank(another);
-        vm.expectRevert(RequestWindow.PaymentWindowClosed.selector);
         escrow.bid(indexes, 0, signature);
-        assertEq(escrow.transferBidder(0), collector);
-        assertEq(escrow.collectionDeadline(), deadline);
+
+        assertEq(escrow.transferBidder(0), another);
+        assertTrue(escrow.transferCompleted(1));
+        assertEq(escrow.paymentFloorBlock(0), paymentCutoff);
+        assertEq(escrow.paymentFloorBlock(1), start);
+        assertEq(escrow.rowStatement(0, uint64(block.number - 1)).bondStartBlock, paymentCutoff);
     }
 
-    function testRefundAfterFixedWindowReleasesOnlyUnsettledRows() public {
+    function testActiveBidBlocksCancelUntilItExpires() public {
         _setup("test/fixtures/batch_row_proof.json", false);
-        _collect();
-        vm.warp(escrow.collectionDeadline());
+        vm.expectRevert(EscrowBatch.BidActive.selector);
+        escrow.cancelAndWithdraw();
+        vm.warp(block.timestamp + escrow.LEASE_DURATION() + 1);
         escrow.cancelAndWithdraw();
         assertFalse(escrow.funded());
-        assertTrue(escrow.transferCompleted(1));
-        assertFalse(escrow.transferCompleted(0));
-        assertEq(escrow.transferBidder(0), address(0));
-        assertEq(escrow.activeBidCount(), 0);
-    }
-
-    function testCollectionBlockWindowCannotBeExtended() public {
-        _setup("test/fixtures/batch_row_proof.json", false);
-        vm.roll(escrow.collectionBlockDeadline() + 1);
-        vm.expectRevert(RequestWindow.CollectionWindowClosed.selector);
-        _collect();
     }
 
     function testPlaintextCollectDisabled() public {

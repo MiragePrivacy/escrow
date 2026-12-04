@@ -8,14 +8,13 @@ import "./BlockHeaderParser.sol";
 import "./MPTVerifier.sol";
 import "./ReceiptValidator.sol";
 import "./utils/ECDSA.sol";
-import {RequestWindow} from "./RequestWindow.sol";
 
 /// @title EscrowBatch
 /// @notice Multi-transfer escrow with first-come, signature-gated execution.
 /// Bidders commit to selected rows using a one-time blinded Nomad signer.
 /// Proven rows settle permanently, while unfinished rows remain reserved until
 /// the bid expires. Expired bids release only their unfinished rows.
-contract EscrowBatch is RequestWindow {
+contract EscrowBatch {
     using SafeERC20 for IERC20;
 
     // ============ Types ============
@@ -82,6 +81,7 @@ contract EscrowBatch is RequestWindow {
     error ZeroAddress();
     error EmptyBatch();
     error EmptyBid();
+    error AwardWeightTooSmall();
     error ZeroRewardAmount();
     error ZeroPaymentAmount();
     error ZeroValueWeight();
@@ -105,6 +105,9 @@ contract EscrowBatch is RequestWindow {
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     bytes32 private constant _BOND_TYPEHASH =
         keccak256("BatchBondAuth(address bondingExecutor,uint256[] transferIndexes,uint256 gasAdvance)");
+    bytes32 private constant _PARTIAL_BOND_TYPEHASH = keccak256(
+        "BatchPartialBondAuth(address bondingExecutor,uint256[] transferIndexes,uint256 gasAdvance,uint256 minAwardWeight)"
+    );
     bytes32 private constant _NAME_HASH = keccak256("MirageEscrow");
     bytes32 private constant _VERSION_HASH = keccak256("1");
     bytes32 private immutable _domainSeparator;
@@ -273,8 +276,7 @@ contract EscrowBatch is RequestWindow {
     /// @notice Whether at least one bid is still inside its execution window.
     function is_bonded() public view returns (bool) {
         for (uint256 i = 0; i < bidders.length;) {
-            uint256 expiry = bids[bidders[i]].expiresAt;
-            if (_hasRequestWindow() ? expiry > block.timestamp : expiry >= block.timestamp) return true;
+            if (bids[bidders[i]].expiresAt >= block.timestamp) return true;
 
             unchecked {
                 ++i;
@@ -364,11 +366,81 @@ contract EscrowBatch is RequestWindow {
         _validateBidRequirements(transferIndexes);
         if (gasAdvance > remainingGasAdvance()) revert GasAdvanceTooLarge();
 
-        address signer = ECDSA.recover(_hashBidAuthorization(msg.sender, transferIndexes, gasAdvance), bidSignature);
+        address signer =
+            _authorizedBidSigner(_hashBidAuthorization(msg.sender, transferIndexes, gasAdvance), bidSignature);
+        _validateBidIndexes(transferIndexes);
+        _placeBid(signer, transferIndexes, gasAdvance);
+    }
+
+    /// @notice Preview the currently available part of a candidate list and its exact advance ceiling.
+    /// @dev The result is a snapshot. Funding and bidder authorization are checked by bidAvailable.
+    function previewAvailableBid(uint256[] calldata transferIndexes)
+        public
+        view
+        returns (uint256[] memory awardedIndexes, uint256 awardedWeight, uint256 maxAwardAdvance)
+    {
+        if (transferIndexes.length == 0) revert EmptyBid();
+        if (transferIndexes.length > MAX_ROWS) revert TooManyRows();
+        awardedIndexes = new uint256[](transferIndexes.length);
+        uint256 seen;
+        uint256 count;
+        for (uint256 i; i < transferIndexes.length; ++i) {
+            uint256 index = transferIndexes[i];
+            seen = _markBidIndex(index, seen);
+            if (transferCompleted[index]) continue;
+            address owner = transferBidder[index];
+            if (owner != address(0) && !_bidExpired(bids[owner].expiresAt)) continue;
+            awardedIndexes[count++] = index;
+            awardedWeight += expectedTransfers[index].valueWeight;
+        }
+        // The array holds exactly count initialized indexes at its start.
+        assembly ("memory-safe") {
+            mstore(awardedIndexes, count)
+        }
+        if (awardedWeight > 0 && currentValueWeight > 0) {
+            // An active bidder has already drawn its advance, but its rows still
+            // contribute to currentValueWeight until collection.
+            uint256 share = Math.mulDiv(maxGasAdvance, awardedWeight, currentValueWeight);
+            maxAwardAdvance = Math.min(share, remainingGasAdvance());
+        }
+    }
+
+    /// @notice Reserve every currently free requested row if the signed minimum is met.
+    /// @dev Uses a separate authorization from bid(). A successful bid pays exactly gasAdvance, including
+    /// after a partial award, so the caller can sign a fixed builder repayment. Principal is never advanced.
+    function bidAvailable(
+        uint256[] calldata transferIndexes,
+        uint256 gasAdvance,
+        uint256 minAwardWeight,
+        bytes calldata bidSignature
+    ) external nonReentrant {
+        _handleExpiredBids();
+        _validateBidRequirements(transferIndexes);
+        bytes32 structHash = keccak256(
+            abi.encode(
+                _PARTIAL_BOND_TYPEHASH,
+                msg.sender,
+                keccak256(abi.encodePacked(transferIndexes)),
+                gasAdvance,
+                minAwardWeight
+            )
+        );
+        address signer =
+            _authorizedBidSigner(keccak256(abi.encodePacked("\x19\x01", _domainSeparator, structHash)), bidSignature);
+        (uint256[] memory awarded, uint256 weight, uint256 advanceLimit) = previewAvailableBid(transferIndexes);
+        if (awarded.length == 0) revert EmptyBid();
+        if (weight < minAwardWeight) revert AwardWeightTooSmall();
+        if (gasAdvance > advanceLimit) revert GasAdvanceTooLarge();
+        _placeBid(signer, awarded, gasAdvance);
+    }
+
+    function _authorizedBidSigner(bytes32 digest, bytes calldata signature) internal view returns (address signer) {
+        signer = ECDSA.recover(digest, signature);
         if (!isBlindedSigner[signer]) revert InvalidBidSignature();
         if (blindedSignerUsed[signer]) revert BlindedSignerAlreadyUsed();
+    }
 
-        _validateBidIndexes(transferIndexes);
+    function _placeBid(address signer, uint256[] memory transferIndexes, uint256 gasAdvance) internal {
         blindedSignerUsed[signer] = true;
 
         _trackBidder(msg.sender);
@@ -502,6 +574,9 @@ contract EscrowBatch is RequestWindow {
 
     function _onBid(address) internal virtual {}
 
+    /// Called for each unfinished row an ending bid gives back.
+    function _onRowReleased(uint256, address) internal virtual {}
+
     function _hashBidAuthorization(address bondingExecutor, uint256[] calldata transferIndexes, uint256 gasAdvance)
         internal
         view
@@ -526,7 +601,6 @@ contract EscrowBatch is RequestWindow {
             nativeOwed += _currentRewardAmount;
         }
         if (msg.value != nativeOwed) revert IncorrectNativeAmount();
-        _initializeRequestWindow();
 
         currentRewardAmount = _currentRewardAmount;
         originalRewardAmount = _currentRewardAmount;
@@ -570,28 +644,32 @@ contract EscrowBatch is RequestWindow {
 
     function _validateBidRequirements(uint256[] calldata transferIndexes) internal view {
         if (!funded) revert NotFunded();
-        _requirePaymentWindow();
         if (cancellationRequest) revert CancellationRequested();
         if (transferIndexes.length == 0) revert EmptyBid();
         if (bids[msg.sender].expiresAt > 0) revert BidderHasActiveBid();
     }
 
     function _validateBidIndexes(uint256[] calldata transferIndexes) internal view {
-        bool[] memory seenTransfers = new bool[](expectedTransfers.length);
+        uint256 seen;
 
         for (uint256 i = 0; i < transferIndexes.length;) {
             uint256 transferIndex = transferIndexes[i];
-            if (transferIndex >= expectedTransfers.length) revert InvalidTransferIndex();
-            if (seenTransfers[transferIndex]) revert DuplicateProofItem();
+            seen = _markBidIndex(transferIndex, seen);
             if (transferCompleted[transferIndex]) revert TransferStateConflict();
             if (transferBidder[transferIndex] != address(0)) revert TransferStateConflict();
-
-            seenTransfers[transferIndex] = true;
 
             unchecked {
                 ++i;
             }
         }
+    }
+
+    function _markBidIndex(uint256 index, uint256 seen) internal view returns (uint256) {
+        // The constructor limits expectedTransfers to MAX_ROWS (256).
+        if (index >= expectedTransfers.length) revert InvalidTransferIndex();
+        uint256 bit = uint256(1) << index;
+        if ((seen & bit) != 0) revert DuplicateProofItem();
+        return seen | bit;
     }
 
     function _validateERC20BatchProof(
@@ -782,13 +860,17 @@ contract EscrowBatch is RequestWindow {
         if (activeBid.expiresAt == 0) {
             return false;
         }
-        if (_hasRequestWindow() ? block.timestamp < activeBid.expiresAt : block.timestamp <= activeBid.expiresAt) {
+        if (!_bidExpired(activeBid.expiresAt)) {
             return false;
         }
 
         _clearBid(bidder);
 
         return true;
+    }
+
+    function _bidExpired(uint256 expiry) internal view returns (bool) {
+        return block.timestamp > expiry;
     }
 
     function _clearBid(address bidder) internal {
@@ -802,6 +884,7 @@ contract EscrowBatch is RequestWindow {
             uint256 transferIndex = indexes[i];
             if (transferBidder[transferIndex] == bidder) {
                 transferBidder[transferIndex] = address(0);
+                _onRowReleased(transferIndex, bidder);
             }
 
             unchecked {
