@@ -28,9 +28,6 @@ import {NativeVerifier} from "./NativeVerifier.sol";
 /// two relations have different constraint counts, so that does not hold yet.
 /// This is a release gate for mainnet, tracked in the circuits repository.
 contract EscrowNativeZK is ZkPaymentWindow, EscrowBase, NativeVerifier {
-    function _usesRequestWindow() internal pure override returns (bool) {
-        return true;
-    }
     // Custom errors
     error ZeroCommitment();
     error IncorrectETHAmount();
@@ -110,7 +107,6 @@ contract EscrowNativeZK is ZkPaymentWindow, EscrowBase, NativeVerifier {
         if (_currentRewardAmount > 0) {
             _validateGasAdvanceBudget(_currentRewardAmount);
             if (msg.value != _currentRewardAmount + _payoutAmount) revert IncorrectETHAmount();
-            _initializeRequestWindow();
             currentRewardAmount = _currentRewardAmount;
             originalRewardAmount = _currentRewardAmount;
             currentPaymentAmount = _payoutAmount;
@@ -126,7 +122,6 @@ contract EscrowNativeZK is ZkPaymentWindow, EscrowBase, NativeVerifier {
         if (_currentRewardAmount == 0) revert ZeroRewardAmount();
         _validateGasAdvanceBudget(_currentRewardAmount);
         if (msg.value != _currentRewardAmount + payoutAmount) revert IncorrectETHAmount();
-        _initializeRequestWindow();
 
         currentRewardAmount = _currentRewardAmount;
         originalRewardAmount = _currentRewardAmount;
@@ -183,7 +178,6 @@ contract EscrowNativeZK is ZkPaymentWindow, EscrowBase, NativeVerifier {
     /// then returns its hash.
     function _validateWitnessBlock(uint64 witnessBlockNumber) internal view returns (bytes32) {
         if (!funded) revert NotFunded();
-        _requireCollectionWindow();
         if (msg.sender != bondedExecutor || !is_bonded()) revert OnlyBondedExecutor();
         if (witnessBlockNumber >= block.number) revert WitnessBlockInFuture();
         if (block.number - witnessBlockNumber > MAX_WITNESS_LOOKBACK) revert WitnessBlockTooOld();
@@ -210,7 +204,7 @@ contract EscrowNativeZK is ZkPaymentWindow, EscrowBase, NativeVerifier {
                 rowIndex: ROW_INDEX,
                 intentCommitment: intentCommitment,
                 bondAttempt: bondAttempt,
-                bondStartBlock: paymentStartBlock,
+                bondStartBlock: paymentFloorBlock(ROW_INDEX),
                 bondDeadline: uint64(executionDeadline),
                 bondedCollector: bondedExecutor,
                 rowPayoutAsset: payoutAsset,
@@ -219,6 +213,10 @@ contract EscrowNativeZK is ZkPaymentWindow, EscrowBase, NativeVerifier {
                 witnessBlockHash: witnessBlockHash
             })
         );
+    }
+
+    function _onLeaseClosed(uint256 paymentDeadline) internal override {
+        _raisePaymentFloor(ROW_INDEX, paymentDeadline);
     }
 
     function _payout() internal {

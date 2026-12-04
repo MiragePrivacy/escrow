@@ -8,14 +8,13 @@ import "./BlockHeaderParser.sol";
 import "./MPTVerifier.sol";
 import "./ReceiptValidator.sol";
 import "./utils/ECDSA.sol";
-import {RequestWindow} from "./RequestWindow.sol";
 
 /// @title EscrowBatch
 /// @notice Multi-transfer escrow with first-come, signature-gated execution.
 /// Bidders commit to selected rows using a one-time blinded Nomad signer.
 /// Proven rows settle permanently, while unfinished rows remain reserved until
 /// the bid expires. Expired bids release only their unfinished rows.
-contract EscrowBatch is RequestWindow {
+contract EscrowBatch {
     using SafeERC20 for IERC20;
 
     // ============ Types ============
@@ -277,8 +276,7 @@ contract EscrowBatch is RequestWindow {
     /// @notice Whether at least one bid is still inside its execution window.
     function is_bonded() public view returns (bool) {
         for (uint256 i = 0; i < bidders.length;) {
-            uint256 expiry = bids[bidders[i]].expiresAt;
-            if (_hasRequestWindow() ? expiry > block.timestamp : expiry >= block.timestamp) return true;
+            if (bids[bidders[i]].expiresAt >= block.timestamp) return true;
 
             unchecked {
                 ++i;
@@ -375,7 +373,7 @@ contract EscrowBatch is RequestWindow {
     }
 
     /// @notice Preview the currently available part of a candidate list and its exact advance ceiling.
-    /// @dev The result is a snapshot. Funding, admission deadlines and bidder authorization are checked by bidAvailable.
+    /// @dev The result is a snapshot. Funding and bidder authorization are checked by bidAvailable.
     function previewAvailableBid(uint256[] calldata transferIndexes)
         public
         view
@@ -576,6 +574,9 @@ contract EscrowBatch is RequestWindow {
 
     function _onBid(address) internal virtual {}
 
+    /// Called for each unfinished row an ending bid gives back.
+    function _onRowReleased(uint256, address) internal virtual {}
+
     function _hashBidAuthorization(address bondingExecutor, uint256[] calldata transferIndexes, uint256 gasAdvance)
         internal
         view
@@ -600,7 +601,6 @@ contract EscrowBatch is RequestWindow {
             nativeOwed += _currentRewardAmount;
         }
         if (msg.value != nativeOwed) revert IncorrectNativeAmount();
-        _initializeRequestWindow();
 
         currentRewardAmount = _currentRewardAmount;
         originalRewardAmount = _currentRewardAmount;
@@ -644,7 +644,6 @@ contract EscrowBatch is RequestWindow {
 
     function _validateBidRequirements(uint256[] calldata transferIndexes) internal view {
         if (!funded) revert NotFunded();
-        _requirePaymentWindow();
         if (cancellationRequest) revert CancellationRequested();
         if (transferIndexes.length == 0) revert EmptyBid();
         if (bids[msg.sender].expiresAt > 0) revert BidderHasActiveBid();
@@ -871,7 +870,7 @@ contract EscrowBatch is RequestWindow {
     }
 
     function _bidExpired(uint256 expiry) internal view returns (bool) {
-        return _hasRequestWindow() ? block.timestamp >= expiry : block.timestamp > expiry;
+        return block.timestamp > expiry;
     }
 
     function _clearBid(address bidder) internal {
@@ -885,6 +884,7 @@ contract EscrowBatch is RequestWindow {
             uint256 transferIndex = indexes[i];
             if (transferBidder[transferIndex] == bidder) {
                 transferBidder[transferIndex] = address(0);
+                _onRowReleased(transferIndex, bidder);
             }
 
             unchecked {
